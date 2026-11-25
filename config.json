@@ -1,0 +1,15 @@
+{
+  "input_dir": "entrada",
+  "output_dir": "saida",
+  "processed_dir": "",
+  "width": 1080,
+  "height": 1920,
+  "zoom": 1.35,
+  "vertical_zoom": 1.0,
+  "blur_strength": 25,
+  "bg_brightness": -0.08,
+  "fps": 60,
+  "crf": 20,
+  "preset": "fast",
+  "overwrite": false
+}
