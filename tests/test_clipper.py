@@ -7,9 +7,16 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from clipper.cli import run_batch
+from clipper.cli import run_batch, run_compress_batch
 from clipper.config import ClipConfig, load_config
-from clipper.video import build_filter_complex, compute_layout, convert_video, get_ffmpeg_path, probe_video
+from clipper.video import (
+    build_compress_command,
+    build_filter_complex,
+    compute_layout,
+    convert_video,
+    get_ffmpeg_path,
+    probe_video,
+)
 
 
 class TestConfigAndGeometry(unittest.TestCase):
@@ -45,6 +52,22 @@ class TestConfigAndGeometry(unittest.TestCase):
         filt = build_filter_complex(VideoInfo(1920, 1080, 5.0, True), cfg)
         self.assertIn("gblur=sigma=", filt)
         self.assertIn("overlay=", filt)
+
+    def test_compress_command_normalizes_audio_to_minus_14_lufs(self) -> None:
+        from clipper.video import VideoInfo
+
+        ffmpeg = get_ffmpeg_path()
+        cfg = ClipConfig(loudness_lufs=-14.0, compress_crf=24)
+        cmd = build_compress_command(
+            ffmpeg,
+            Path("entrada.mp4"),
+            Path("saida.mp4"),
+            VideoInfo(1080, 1920, 5.0, True),
+            cfg,
+        )
+        cmd_text = " ".join(cmd)
+        self.assertIn("loudnorm=I=-14.0:TP=-1.0:LRA=11", cmd_text)
+        self.assertIn("-crf 24", cmd_text)
 
 
 class TestEndToEndConversion(unittest.TestCase):
@@ -118,6 +141,27 @@ class TestEndToEndConversion(unittest.TestCase):
             exit_code_2 = run_batch(cfg)
             self.assertEqual(exit_code_2, 0)
             self.assertEqual(out_file.stat().st_mtime_ns, first_mtime)
+
+    def test_compress_only_replaces_mp4_in_the_same_folder(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            video_dir = tmp_dir / "saida"
+            video_dir.mkdir()
+            src = video_dir / "clip.mp4"
+            self._create_sample_video(src, with_audio=True)
+
+            cfg = ClipConfig(
+                compress_input_dir=str(video_dir),
+                compress_output_dir=str(video_dir),
+                loudness_lufs=-14.0,
+                compress_crf=24,
+                compress_preset="ultrafast",
+                overwrite=False,
+            )
+            exit_code = run_compress_batch(cfg)
+            self.assertEqual(exit_code, 0)
+            self.assertTrue(src.exists())
+            self.assertGreater(src.stat().st_size, 0)
 
 
 if __name__ == "__main__":

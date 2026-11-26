@@ -44,6 +44,12 @@ class ClipConfig:
     crf: int = 20
     preset: str = "fast"
     overwrite: bool = False
+    post_compress: bool = True
+    compress_input_dir: str = "saida"
+    compress_output_dir: str = "saida"
+    loudness_lufs: float = -14.0
+    compress_crf: int = 24
+    compress_preset: str = "medium"
 
     def validate(self) -> None:
         """Valida valores e normaliza dimensões para números pares."""
@@ -67,6 +73,14 @@ class ClipConfig:
         if self.preset not in VALID_PRESETS:
             raise ValueError(
                 f"preset inválido '{self.preset}'. Opções: {sorted(VALID_PRESETS)}"
+            )
+        if not -70.0 <= self.loudness_lufs <= -5.0:
+            raise ValueError("loudness_lufs deve estar entre -70 e -5 LUFS.")
+        if not 0 <= self.compress_crf <= 51:
+            raise ValueError("compress_crf deve estar entre 0 e 51.")
+        if self.compress_preset not in VALID_PRESETS:
+            raise ValueError(
+                f"Preset de compressão inválido '{self.compress_preset}'. Opções: {sorted(VALID_PRESETS)}"
             )
 
 

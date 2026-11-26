@@ -9,7 +9,12 @@ import time
 from pathlib import Path
 
 from .config import ClipConfig, load_config
-from .video import VIDEO_EXTENSIONS, convert_video, get_ffmpeg_path
+from .video import (
+    VIDEO_EXTENSIONS,
+    compress_video,
+    convert_video,
+    get_ffmpeg_path,
+)
 
 
 def find_input_videos(input_dir: Path) -> list[Path]:
@@ -47,7 +52,73 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--fps", type=int, help="FPS de saída (0 = manter original)")
     parser.add_argument("--preset", help="Preset x264 (ultrafast, fast, medium, slow...)")
     parser.add_argument("--overwrite", action="store_true", default=None, help="Sobrescreve arquivos já convertidos")
+    parser.add_argument("--compress-only", action="store_true", help="Comprime MP4s sem fazer a conversão vertical")
+    parser.add_argument("--compress-input-dir", help="Pasta dos MP4 para comprimir")
+    parser.add_argument("--compress-output-dir", help="Pasta para salvar os MP4 comprimidos")
+    parser.add_argument("--loudness", type=float, dest="loudness_lufs", help="Loudness alvo em LUFS (padrão: -14)")
+    parser.add_argument("--compress-crf", type=int, help="CRF da compressão (padrão: 24)")
+    parser.add_argument("--compress-preset", help="Preset da compressão (padrão: medium)")
+    parser.add_argument("--no-post-compress", action="store_true", help="Não comprimir os vídeos após a conversão")
     return parser.parse_args(argv)
+
+
+def run_compress_batch(config: ClipConfig) -> int:
+    """Comprime todos os MP4 de uma pasta e normaliza o áudio."""
+    input_dir = Path(config.compress_input_dir)
+    output_dir = Path(config.compress_output_dir)
+    input_dir.mkdir(parents=True, exist_ok=True)
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    videos = [
+        path
+        for path in sorted(input_dir.iterdir(), key=lambda item: item.name.lower())
+        if path.is_file() and path.suffix.lower() == ".mp4"
+    ]
+    if not videos:
+        print(f"Nenhum MP4 encontrado na pasta '{input_dir.resolve()}'.")
+        return 0
+
+    ffmpeg_path = get_ffmpeg_path()
+    converted = 0
+    skipped = 0
+    failed = 0
+
+    print(
+        f"Comprimindo {len(videos)} MP4(s) | Destino: {output_dir.resolve()} | "
+        f"Áudio: {config.loudness_lufs:.1f} LUFS"
+    )
+
+    for idx, video_path in enumerate(videos, start=1):
+        out_path = output_dir / video_path.name
+        same_directory = input_dir.resolve() == output_dir.resolve()
+        if out_path.exists() and not config.overwrite and not same_directory:
+            print(f"[{idx}/{len(videos)}] Pulando '{video_path.name}' (já existe)")
+            skipped += 1
+            continue
+
+        start_time = time.monotonic()
+        _render_progress(idx, len(videos), video_path.name, 0.0)
+        try:
+            compress_video(
+                input_path=video_path,
+                output_path=out_path,
+                config=config,
+                ffmpeg_path=ffmpeg_path,
+                progress_callback=lambda pct, i=idx, n=video_path.name: _render_progress(i, len(videos), n, pct),
+            )
+            elapsed = time.monotonic() - start_time
+            sys.stdout.write(
+                f"\r[{idx}/{len(videos)}] {video_path.name}: comprimido em {elapsed:.1f}s -> {out_path.name}        \n"
+            )
+            sys.stdout.flush()
+            converted += 1
+        except Exception as exc:
+            sys.stdout.write("\n")
+            print(f"[ERRO] Falha ao comprimir '{video_path.name}': {exc}", file=sys.stderr)
+            failed += 1
+
+    print(f"\nResumo da compressão: {converted} comprimido(s), {skipped} pulado(s), {failed} erro(s).")
+    return 1 if failed > 0 else 0
 
 
 def run_batch(config: ClipConfig) -> int:
@@ -124,6 +195,22 @@ def main(argv: list[str] | None = None) -> int:
         "fps": args.fps,
         "preset": args.preset,
         "overwrite": args.overwrite,
+        "compress_input_dir": args.compress_input_dir,
+        "compress_output_dir": args.compress_output_dir,
+        "loudness_lufs": args.loudness_lufs,
+        "compress_crf": args.compress_crf,
+        "compress_preset": args.compress_preset,
     }
+    if args.no_post_compress:
+        overrides["post_compress"] = False
+
     config = load_config(args.config, overrides=overrides)
-    return run_batch(config)
+    if args.compress_only:
+        if args.compress_input_dir is None:
+            config.compress_input_dir = "saida"
+        return run_compress_batch(config)
+
+    exit_code = run_batch(config)
+    if exit_code == 0 and config.post_compress:
+        exit_code = run_compress_batch(config)
+    return exit_code

@@ -11,5 +11,11 @@
   "fps": 60,
   "crf": 20,
   "preset": "fast",
-  "overwrite": false
+  "overwrite": false,
+  "post_compress": true,
+  "compress_input_dir": "saida",
+  "compress_output_dir": "saida",
+  "loudness_lufs": -14,
+  "compress_crf": 24,
+  "compress_preset": "medium"
 }

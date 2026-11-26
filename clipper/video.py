@@ -265,3 +265,108 @@ def convert_video(
             if tmp_path.exists():
                 tmp_path.unlink()
             raise
+
+
+def build_compress_command(
+    ffmpeg_path: str,
+    input_path: Path,
+    output_path: Path,
+    info: VideoInfo,
+    config: ClipConfig,
+) -> list[str]:
+    """Constrói a linha de comando para comprimir MP4 e normalizar o áudio."""
+    cmd = [
+        ffmpeg_path,
+        "-y",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-i",
+        str(input_path),
+        "-map",
+        "0:v:0",
+        "-c:v",
+        "libx264",
+        "-preset",
+        config.compress_preset,
+        "-crf",
+        str(config.compress_crf),
+        "-pix_fmt",
+        "yuv420p",
+        "-movflags",
+        "+faststart",
+    ]
+
+    if info.has_audio:
+        cmd.extend([
+            "-map",
+            "0:a:0",
+            "-af",
+            f"loudnorm=I={config.loudness_lufs:.1f}:TP=-1.0:LRA=11",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "192k",
+        ])
+    else:
+        cmd.append("-an")
+
+    cmd.extend(["-progress", "pipe:1", "-nostats", str(output_path)])
+    return cmd
+
+
+def compress_video(
+    input_path: Path,
+    output_path: Path,
+    config: ClipConfig,
+    ffmpeg_path: str | None = None,
+    progress_callback: Callable[[float], None] | None = None,
+) -> VideoInfo:
+    """Comprime um MP4 em H.264 e aplica normalização de áudio de -14 LUFS."""
+    exe = ffmpeg_path or get_ffmpeg_path()
+    info = probe_video(exe, input_path)
+
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = output_path.with_name(f"{output_path.stem}.tmp{output_path.suffix}")
+    if tmp_path.exists():
+        tmp_path.unlink()
+
+    cmd = build_compress_command(exe, input_path, tmp_path, info, config)
+
+    with subprocess.Popen(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    ) as proc:
+        try:
+            assert proc.stdout is not None
+            for line in proc.stdout:
+                line = line.strip()
+                if line.startswith("out_time_us=") and info.duration_seconds > 0 and progress_callback:
+                    raw_us = line.split("=", 1)[1]
+                    if raw_us.isdigit():
+                        elapsed = int(raw_us) / 1_000_000.0
+                        pct = min(99.9, max(0.0, (elapsed / info.duration_seconds) * 100.0))
+                        progress_callback(pct)
+                elif line == "progress=end" and progress_callback:
+                    progress_callback(100.0)
+
+            stderr_output = proc.stderr.read() if proc.stderr else ""
+            return_code = proc.wait()
+            if return_code != 0:
+                raise RuntimeError(
+                    f"FFmpeg falhou ao comprimir '{input_path.name}' (código {return_code}): {stderr_output.strip()}"
+                )
+
+            tmp_path.replace(output_path)
+            return info
+        except Exception:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            if tmp_path.exists():
+                tmp_path.unlink()
+            raise
